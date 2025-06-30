@@ -288,7 +288,7 @@ just test
 
 # Individual test suites
 just test-integration    # Core API functionality (12 tests)
-just test-rate-limiting  # Rate limiting enforcement (7 tests, 1 ignored)  
+just test-rate-limiting  # Rate limiting enforcement (7 tests, 1 ignored)
 just test-queue         # Queue management (10 tests)
 just test-edge          # Error handling (8 tests, 2 ignored)
 ```
@@ -342,7 +342,7 @@ With the implementation, you should see:
      - What you'd do with more time
 
 5. **Optional Enhancements**:
-   - Kafka integration rationale
+dou   - Kafka integration rationale
    - Observability (metrics/tracing)
    - Advanced queue algorithms
    - Batch processing

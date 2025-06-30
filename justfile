@@ -2,121 +2,42 @@
 default:
     @just --list
 
-# Build the entire workspace
-build:
-    cargo build --workspace
+# === Development Setup ===
 
-# Build in release mode
-build-release:
-    cargo build --release --workspace
+# Start infrastructure (PostgreSQL + Redis)
+up:
+    docker-compose up -d
+
+# Run database migrations
+migrate:
+    diesel migration run --migration-dir db/migrations
+
+# Stop infrastructure
+down:
+    docker-compose down
+
+# === Running the API ===
 
 # Run the API server
 run:
     cargo run --bin api
 
-# Run with environment variables
+# Run with development environment variables
 run-dev:
     DATABASE_URL=postgres://postgres:postgres@localhost:5432/transaction_queue \
     REDIS_URL=redis://localhost:6379 \
     RUST_LOG=transaction_queue_api=debug,tower_http=debug \
     cargo run --bin api
 
-# Run all tests (including ignored performance tests)
-test:
-    cargo test --workspace -- --include-ignored
+# === Testing ===
 
-# Run all tests with output
-test-verbose:
-    cargo test --workspace -- --nocapture --include-ignored
-
-# Run only non-performance tests (default behavior)
-test-unit:
+# Quick test - run all non-performance tests (most common)
+test-quick:
+    @echo "🚀 Running all non-performance tests..."
     cargo test --workspace
+    @echo "✅ All non-performance tests passed!"
 
-# Run only non-performance tests with output
-test-unit-verbose:
-    cargo test --workspace -- --nocapture
-
-# Format code
-fmt:
-    cargo fmt --all
-
-# Run clippy
-clippy:
-    cargo clippy --all-targets --all-features -- -D warnings
-
-# Run full CI checks (excluding performance tests for CI speed)
-ci: fmt clippy test-unit
-
-# Run full CI checks including performance tests (requires API running)
-ci-full: fmt clippy test
-
-# Start development environment with Docker
-up:
-    docker-compose up -d
-
-# Stop development environment
-down:
-    docker-compose down
-
-# View logs
-logs:
-    docker-compose logs -f
-
-# Run database migrations
-migrate:
-    set -a && source .env && diesel migration run --migration-dir db/migrations
-
-# Reset database
-db-reset:
-    diesel database reset
-
-# Generate schema
-schema:
-    diesel print-schema > libs/postgres_models/src/schema.rs
-
-# Build Docker image
-docker-build:
-    docker build -t transaction-queue-api .
-
-# Run load test with hey (external tool)
-load-test-hey:
-    hey -n 10000 -c 100 \
-        -m POST \
-        -H "Content-Type: application/json" \
-        -d '{"account_id":"test-123","transaction_data":{"type":"test"}}' \
-        http://localhost:3000/v1/transactions/submit
-
-# Run 10k concurrent request test (Rust-based)
-# Requires: docker-compose up -d && cargo run --bin api (in another terminal)
-load-test:
-    cargo test --test load_test --release -- test_10k_concurrent_requests --ignored --nocapture
-
-# Run rate limiting test under load
-# Requires: docker-compose up -d && cargo run --bin api (in another terminal)
-rate-limit-test:
-    cargo test --test load_test --release -- test_rate_limit_under_load --ignored --nocapture
-
-# Run all performance tests (requires DB + API running)
-perf-tests: load-test rate-limit-test
-
-# Test individual components
-test-integration:
-    cargo test --test integration_test
-
-test-rate-limiting:
-    cargo test --test rate_limiting_test
-
-test-queue:
-    cargo test --test queue_management_test
-
-test-edge:
-    cargo test --test edge_cases_test
-
-# Run all integration tests (non-performance)
-test-all-integration: test-integration test-rate-limiting test-queue test-edge
-
-# Validate implementation completeness (all critical tests)
+# Step-by-step validation with progress output
 test-validate:
     @echo "🧪 Validating implementation completeness..."
     @echo "Running integration tests..."
@@ -133,44 +54,46 @@ test-validate:
     @echo "✅ Edge case tests passed"
     @echo ""
     @echo "🎉 All integration tests passed! Implementation is complete."
-    @echo "📋 Next steps:"
-    @echo "   1. Start API: just run-dev"
-    @echo "   2. Run performance tests: just perf-tests"
-    @echo "   3. Verify 10k concurrent + <100ms p99 requirements"
 
-# Quick test - run all non-performance tests (most common use case)
-test-quick:
-    @echo "🚀 Running all non-performance tests..."
-    cargo test --workspace
-    @echo "✅ All non-performance tests passed!"
+# Run all tests including performance tests
+test:
+    cargo test --workspace -- --include-ignored
 
-# Minimal test - just basic functionality (good for initial development)
-test-minimal:
-    @echo "🔧 Running minimal test suite..."
-    cargo test --test integration_test test_submit_transaction_success
-    cargo test --test rate_limiting_test test_basic_rate_limiting
-    @echo "✅ Minimal tests passed!"
+# Individual test suites
+test-integration:
+    cargo test --test integration_test
 
-# Complete testing workflow: start infrastructure, run tests
-test-full:
-    @echo "Starting databases..."
-    docker-compose up -d postgres redis
-    @echo "Waiting for databases to be ready..."
-    sleep 5
-    @echo "Running comprehensive test validation..."
-    just test-validate
-    @echo "Note: Performance tests require API to be running in another terminal"
-    @echo "Run: just run-dev"
-    @echo "Then: just perf-tests"
+test-rate-limiting:
+    cargo test --test rate_limiting_test
 
-# Clean build artifacts
-clean:
-    cargo clean
+test-queue:
+    cargo test --test queue_management_test
 
-# Watch for changes and run
-watch:
-    cargo watch -x run
+test-edge:
+    cargo test --test edge_cases_test
 
-# Check code without building
-check:
-    cargo check --all-targets --all-features
+# === Performance Tests (require API running) ===
+
+# 10k concurrent request test
+load-test:
+    cargo test --test load_test --release -- test_10k_concurrent_requests --ignored --nocapture
+
+# Rate limiting under load test
+rate-limit-test:
+    cargo test --test load_test --release -- test_rate_limit_under_load --ignored --nocapture
+
+# All performance tests
+perf-tests: load-test rate-limit-test
+
+# === Code Quality ===
+
+# Format code
+fmt:
+    cargo fmt --all
+
+# Run clippy linter
+clippy:
+    cargo clippy --all-targets --all-features -- -D warnings
+
+# Run CI checks (format, lint, test)
+ci: fmt clippy test-quick
