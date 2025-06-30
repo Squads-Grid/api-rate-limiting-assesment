@@ -1,16 +1,25 @@
 use axum::{
     extract::State,
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
+    response::IntoResponse,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use diesel::prelude::*;
+use diesel_async::RunQueryDsl;
 
 use crate::{
     errors::{AppError, AppResult},
     extractors::DatabaseConnection,
     lib::AppState,
 };
+use postgres_models::{
+    models::transaction_queue::{NewTransactionQueue, TransactionQueue},
+    models::rate_limits::RateLimit,
+    schema::{transaction_queue, rate_limits},
+};
+use redis_cache::{RateLimiter, QueueManager};
 
 #[derive(Debug, Deserialize)]
 pub struct SubmitTransactionRequest {
@@ -27,49 +36,106 @@ pub struct SubmitTransactionResponse {
     pub status: String,
 }
 
-/// Submit a transaction to the queue
-/// 
-/// This endpoint should:
-/// 1. Check rate limits for the account
-/// 2. Validate the transaction data
-/// 3. Add the transaction to the queue
-/// 4. Return queue position and estimated processing time
-/// 
-/// TODO: Implement the following:
-/// - Rate limiting using Redis
-/// - Queue management
-/// - Database persistence
-/// - Error handling
-/// - Performance optimizations
+/// Submit a Solana account creation request to the queue
 pub async fn handler(
     State(state): State<AppState>,
-    DatabaseConnection(mut _db_conn): DatabaseConnection,
+    DatabaseConnection(mut db_conn): DatabaseConnection,
     Json(request): Json<SubmitTransactionRequest>,
-) -> AppResult<Json<SubmitTransactionResponse>> {
-    // TODO: Implement rate limiting check
-    // - Use redis_cache::RateLimiter
-    // - Return 429 if rate limit exceeded
+) -> AppResult<impl IntoResponse> {
+    // Step 1: Validate input
+    if request.account_id.is_empty() {
+        return Err(AppError::bad_request("account_id cannot be empty"));
+    }
     
-    // TODO: Validate transaction data
-    // - Check required fields
-    // - Validate account_id format
+    // Step 2: Check custom rate limits for this account (if any)
+    let custom_rate_limit = rate_limits::table
+        .filter(rate_limits::account_id.eq(&request.account_id))
+        .filter(rate_limits::limit_type.eq("transaction_submit"))
+        .first::<RateLimit>(&mut db_conn)
+        .await
+        .optional()?;
     
-    // TODO: Create transaction in database
-    // - Use postgres_models::models::NewTransactionQueue
-    // - Insert into database
+    let (max_requests, window_seconds) = if let Some(limit) = custom_rate_limit {
+        (limit.max_requests as u32, limit.window_seconds as u64)
+    } else {
+        (100, 60) // Default: 100 account creations per minute (Premium tier)
+    };
     
-    // TODO: Add to Redis queue
-    // - Use redis_cache::QueueManager
-    // - Get queue position
+    // Step 3: Check rate limit using Redis
+    let rate_limiter = RateLimiter::new(state.redis_pool.clone());
+    let rate_result = rate_limiter
+        .check_rate_limit(&request.account_id, max_requests, window_seconds)
+        .await?;
     
-    // TODO: Calculate estimated processing time
-    // - Based on queue length and average processing time
+    // Prepare rate limit headers
+    let mut headers = HeaderMap::new();
+    headers.insert("x-ratelimit-limit", max_requests.to_string().parse().unwrap());
+    headers.insert("x-ratelimit-remaining", rate_result.remaining.to_string().parse().unwrap());
+    headers.insert("x-ratelimit-reset", rate_result.reset_at.to_string().parse().unwrap());
     
-    // Placeholder response
-    Ok(Json(SubmitTransactionResponse {
-        transaction_id: Uuid::new_v4(),
-        queue_position: 1,
-        estimated_processing_time_seconds: 30,
-        status: "pending".to_string(),
-    }))
+    if !rate_result.allowed {
+        let error_json = Json(serde_json::json!({
+            "error": {
+                "message": "Rate limit exceeded",
+                "status": 429
+            }
+        }));
+        return Ok((StatusCode::TOO_MANY_REQUESTS, headers, error_json).into_response());
+    }
+    
+    // Step 4: Create account creation request in database
+    let mut new_transaction = NewTransactionQueue::new(
+        request.account_id.clone(),
+        request.transaction_data.clone(),
+    );
+    
+    // Set priority if provided
+    if let Some(priority) = request.priority {
+        new_transaction.priority = priority;
+    }
+    
+    let transaction = diesel::insert_into(transaction_queue::table)
+        .values(&new_transaction)
+        .get_result::<TransactionQueue>(&mut db_conn)
+        .await?;
+    
+    // Step 5: Add to Redis queue and calculate position based on Solana constraints
+    let queue_manager = QueueManager::new(state.redis_pool.clone());
+    let queue_name = "transaction_queue";
+    
+    // Enqueue the transaction
+    let _ = queue_manager
+        .enqueue(queue_name, &transaction.id.to_string())
+        .await?;
+    
+    // Calculate queue position based on priority
+    // For simplicity, we'll use the transaction's database ID as a proxy for position
+    // In a real implementation, you'd want to calculate this based on priority and existing queue
+    let queue_length = queue_manager.queue_length(queue_name).await?;
+    
+    // Simple position calculation (in real implementation, consider priority ordering)
+    let queue_position = if transaction.priority > 5 {
+        // High priority goes to front third of queue
+        (queue_length / 3).max(1)
+    } else if transaction.priority > 0 {
+        // Medium priority goes to middle
+        (queue_length / 2).max(1)
+    } else {
+        // Low/no priority goes to end
+        queue_length
+    };
+    
+    // Step 6: Calculate estimated processing time
+    // Solana constraint: 20 accounts per 400ms block = 3000 accounts/minute theoretical max
+    // Realistic processing: ~400ms per block = 0.4 seconds per batch of 20
+    let estimated_processing_time_seconds = (queue_position / 20).max(1) * 1; // Optimistic: 1 second per batch
+    
+    let response = SubmitTransactionResponse {
+        transaction_id: transaction.id,
+        queue_position,
+        estimated_processing_time_seconds,
+        status: transaction.status,
+    };
+    
+    Ok((headers, Json(response)).into_response())
 }
