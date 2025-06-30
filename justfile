@@ -89,16 +89,54 @@ rate-limit-test:
 # Run all performance tests (requires DB + API running)
 perf-tests: load-test rate-limit-test
 
+# Test individual components
+test-integration:
+    cargo test --test integration_test
+
+test-rate-limiting:
+    cargo test --test rate_limiting_test
+
+test-queue:
+    cargo test --test queue_management_test
+
+test-edge:
+    cargo test --test edge_cases_test
+
+# Run all integration tests (non-performance)
+test-all-integration: test-integration test-rate-limiting test-queue test-edge
+
+# Validate implementation completeness (all critical tests)
+test-validate:
+    @echo "🧪 Validating implementation completeness..."
+    @echo "Running integration tests..."
+    cargo test --test integration_test
+    @echo "✅ Integration tests passed"
+    @echo "Running rate limiting tests..."
+    cargo test --test rate_limiting_test  
+    @echo "✅ Rate limiting tests passed"
+    @echo "Running queue management tests..."
+    cargo test --test queue_management_test
+    @echo "✅ Queue management tests passed"
+    @echo "Running edge case tests..."
+    cargo test --test edge_cases_test
+    @echo "✅ Edge case tests passed"
+    @echo ""
+    @echo "🎉 All integration tests passed! Implementation is complete."
+    @echo "📋 Next steps:"
+    @echo "   1. Start API: just run-dev"
+    @echo "   2. Run performance tests: just perf-tests"
+    @echo "   3. Verify 10k concurrent + <100ms p99 requirements"
+
 # Complete testing workflow: start infrastructure, run tests
 test-full:
     @echo "Starting databases..."
     docker-compose up -d postgres redis
     @echo "Waiting for databases to be ready..."
     sleep 5
-    @echo "Running unit tests..."
-    cargo test --workspace --exclude load_test --exclude rate_limit_load_test
-    @echo "Note: Load tests require API to be running in another terminal"
-    @echo "Run: cargo run --bin api"
+    @echo "Running comprehensive test validation..."
+    just test-validate
+    @echo "Note: Performance tests require API to be running in another terminal"
+    @echo "Run: just run-dev"
     @echo "Then: just perf-tests"
 
 # Clean build artifacts
