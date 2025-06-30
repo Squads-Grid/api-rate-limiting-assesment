@@ -1,0 +1,265 @@
+use reqwest::Client;
+use serde_json::json;
+use std::time::{Duration, Instant};
+use tokio::time::timeout;
+
+#[tokio::test]
+#[ignore] // Run with: cargo test load_test -- --ignored
+async fn test_10k_concurrent_requests() {
+    // This test requires PostgreSQL, Redis, and the API to be running
+    // Start with: docker-compose up -d && cargo run --bin api
+    
+    let client = Client::new();
+    let base_url = "http://localhost:3000/v1/transactions/submit";
+    
+    println!("Starting 10k concurrent request test...");
+    let start = Instant::now();
+    
+    // Create 10k concurrent requests
+    let mut handles = Vec::new();
+    
+    for i in 0..10_000 {
+        let client = client.clone();
+        let url = base_url.to_string();
+        
+        let handle = tokio::spawn(async move {
+            let account_id = format!("load_test_account_{}", i % 100); // Spread across 100 accounts
+            let request_data = json!({
+                "account_id": account_id,
+                "transaction_data": {
+                    "type": "load_test",
+                    "request_id": i,
+                    "timestamp": chrono::Utc::now().to_rfc3339()
+                },
+                "priority": i % 5 // Mix of priorities 0-4
+            });
+            
+            let request_start = Instant::now();
+            
+            // 30 second timeout per request
+            let result = timeout(Duration::from_secs(30), 
+                client.post(&url)
+                    .json(&request_data)
+                    .send()
+            ).await;
+            
+            let request_duration = request_start.elapsed();
+            
+            match result {
+                Ok(Ok(response)) => {
+                    LoadTestResult {
+                        success: response.status().is_success(),
+                        status_code: response.status().as_u16(),
+                        duration: request_duration,
+                        error: None,
+                    }
+                },
+                Ok(Err(e)) => {
+                    LoadTestResult {
+                        success: false,
+                        status_code: 0,
+                        duration: request_duration,
+                        error: Some(format!("Request error: {}", e)),
+                    }
+                },
+                Err(_) => {
+                    LoadTestResult {
+                        success: false,
+                        status_code: 0,
+                        duration: request_duration,
+                        error: Some("Request timeout".to_string()),
+                    }
+                }
+            }
+        });
+        
+        handles.push(handle);
+        
+        // Small delay every 100 requests to avoid overwhelming the system instantly
+        if i % 100 == 0 && i > 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    
+    println!("All requests spawned, waiting for completion...");
+    
+    // Wait for all requests to complete
+    let results: Vec<LoadTestResult> = futures::future::join_all(handles)
+        .await
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|_| LoadTestResult::default()))
+        .collect();
+    
+    let total_duration = start.elapsed();
+    
+    // Analyze results
+    let successful_requests = results.iter().filter(|r| r.success).count();
+    let failed_requests = results.len() - successful_requests;
+    let rate_limited = results.iter().filter(|r| r.status_code == 429).count();
+    
+    let mut durations: Vec<Duration> = results.iter()
+        .filter(|r| r.success)
+        .map(|r| r.duration)
+        .collect();
+    durations.sort();
+    
+    let avg_duration = if !durations.is_empty() {
+        durations.iter().sum::<Duration>() / durations.len() as u32
+    } else {
+        Duration::from_secs(0)
+    };
+    
+    let p95_duration = if !durations.is_empty() {
+        durations[durations.len() * 95 / 100]
+    } else {
+        Duration::from_secs(0)
+    };
+    
+    let p99_duration = if !durations.is_empty() {
+        durations[durations.len() * 99 / 100]
+    } else {
+        Duration::from_secs(0)
+    };
+    
+    let requests_per_second = results.len() as f64 / total_duration.as_secs_f64();
+    
+    // Print detailed results
+    println!("\n=== LOAD TEST RESULTS ===");
+    println!("Total requests: {}", results.len());
+    println!("Successful requests: {}", successful_requests);
+    println!("Failed requests: {}", failed_requests);
+    println!("Rate limited (429): {}", rate_limited);
+    println!("Total duration: {:.2}s", total_duration.as_secs_f64());
+    println!("Requests per second: {:.2}", requests_per_second);
+    println!("Average response time: {:.2}ms", avg_duration.as_millis());
+    println!("P95 response time: {:.2}ms", p95_duration.as_millis());
+    println!("P99 response time: {:.2}ms", p99_duration.as_millis());
+    
+    if !results.iter().any(|r| r.error.is_some()) {
+        println!("✅ No request errors");
+    } else {
+        let error_count = results.iter().filter(|r| r.error.is_some()).count();
+        println!("❌ {} requests had errors", error_count);
+        
+        // Show first few unique errors
+        let mut unique_errors = std::collections::HashSet::new();
+        for result in &results {
+            if let Some(error) = &result.error {
+                unique_errors.insert(error);
+                if unique_errors.len() >= 5 {
+                    break;
+                }
+            }
+        }
+        for error in unique_errors {
+            println!("   - {}", error);
+        }
+    }
+    
+    // Performance assertions
+    println!("\n=== PERFORMANCE EVALUATION ===");
+    
+    // At least 80% of requests should succeed
+    let success_rate = successful_requests as f64 / results.len() as f64;
+    println!("Success rate: {:.1}%", success_rate * 100.0);
+    assert!(success_rate >= 0.8, "Success rate should be at least 80%, got {:.1}%", success_rate * 100.0);
+    
+    // P99 should be under 1 second for successful requests
+    if !durations.is_empty() {
+        println!("P99 response time: {}ms (target: <1000ms)", p99_duration.as_millis());
+        assert!(p99_duration < Duration::from_secs(1), 
+            "P99 response time should be under 1 second, got {}ms", p99_duration.as_millis());
+    }
+    
+    // Should handle at least 100 RPS
+    println!("Throughput: {:.0} RPS (target: >100 RPS)", requests_per_second);
+    assert!(requests_per_second >= 100.0, 
+        "Should handle at least 100 RPS, got {:.0}", requests_per_second);
+    
+    println!("✅ Load test passed!");
+}
+
+#[tokio::test]
+#[ignore] // Run with: cargo test rate_limit_load_test -- --ignored  
+async fn test_rate_limit_under_load() {
+    // Test that rate limiting works correctly under high load
+    // Requires PostgreSQL, Redis, and API running: docker-compose up -d && cargo run --bin api
+    let client = Client::new();
+    let base_url = "http://localhost:3000/v1/transactions/submit";
+    let account_id = "rate_limit_test_account";
+    
+    println!("Testing rate limiting under load...");
+    
+    // Send 50 requests rapidly to the same account
+    let mut handles = Vec::new();
+    
+    for i in 0..50 {
+        let client = client.clone();
+        let url = base_url.to_string();
+        let account = account_id.to_string();
+        
+        let handle = tokio::spawn(async move {
+            let request_data = json!({
+                "account_id": account,
+                "transaction_data": {
+                    "type": "rate_limit_test",
+                    "request_id": i
+                }
+            });
+            
+            client.post(&url)
+                .json(&request_data)
+                .send()
+                .await
+                .map(|r| r.status().as_u16())
+                .unwrap_or(500)
+        });
+        
+        handles.push(handle);
+    }
+    
+    let results: Vec<u16> = futures::future::join_all(handles)
+        .await
+        .into_iter()
+        .map(|r| r.unwrap_or(500))
+        .collect();
+    
+    let successful = results.iter().filter(|&&code| code == 200).count();
+    let rate_limited = results.iter().filter(|&&code| code == 429).count();
+    let errors = results.iter().filter(|&&code| code >= 500).count();
+    
+    println!("Rate limit test results:");
+    println!("  Successful (200): {}", successful);
+    println!("  Rate limited (429): {}", rate_limited);
+    println!("  Server errors (5xx): {}", errors);
+    
+    // Should have some rate limiting (default is 10/minute)
+    assert!(rate_limited > 0, "Rate limiting should occur with 50 rapid requests");
+    
+    // Should have some successful requests  
+    assert!(successful > 0, "Some requests should succeed");
+    
+    // Should not have server errors
+    assert_eq!(errors, 0, "Should not have server errors during rate limiting");
+    
+    println!("✅ Rate limiting test passed!");
+}
+
+#[derive(Debug, Clone)]
+struct LoadTestResult {
+    success: bool,
+    status_code: u16,
+    duration: Duration,
+    error: Option<String>,
+}
+
+impl Default for LoadTestResult {
+    fn default() -> Self {
+        Self {
+            success: false,
+            status_code: 0,
+            duration: Duration::from_secs(0),
+            error: Some("Task failed to complete".to_string()),
+        }
+    }
+}
