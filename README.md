@@ -2,9 +2,7 @@
 
 ## Overview
 
-This is a comprehensive take-home assignment for a Senior Rust Engineer position focused on building high-performance APIs. The task is to implement a rate-limited transaction queue API that can handle high concurrency while maintaining reliability and performance.
-
-**Note**: This is a substantial full-stack assignment involving multiple systems (HTTP API, PostgreSQL, Redis, rate limiting, queue management). Budget 8-10 hours and feel free to focus on areas that best showcase your expertise.
+This is a take-home assignment for a Senior Rust Engineer position focused on building high-performance APIs. The task is to implement a rate-limited transaction queue API that can handle high concurrency while maintaining reliability and performance.
 
 ## User Story & Business Context
 
@@ -326,14 +324,13 @@ With the implementation, you should see:
 
 ## Submission Guidelines
 
-1. **Time Limit**: Spend no more than 8-10 hours (this is a substantial take-home assignment)
+1. **Time Limit**: Spend no more than 4-6 hours
 2. **Focus Areas**:
    - Core functionality over polish
    - Performance over features
    - Tests for critical paths
-3. **Scope Note**: This assignment covers full-stack implementation with multiple systems. Feel free to focus on the areas that best demonstrate your skills.
 
-4. **What to Submit**:
+3. **What to Submit**:
    - Your implementation
    - Any additional tests
    - Brief notes on:
@@ -341,8 +338,8 @@ With the implementation, you should see:
      - Trade-offs made
      - What you'd do with more time
 
-5. **Optional Enhancements**:
-dou   - Kafka integration rationale
+4. **Optional Enhancements**:
+   - Kafka integration rationale
    - Observability (metrics/tracing)
    - Advanced queue algorithms
    - Batch processing
