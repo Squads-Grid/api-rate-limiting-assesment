@@ -2,13 +2,15 @@
 
 ## Overview
 
-This is a take-home assignment for a Senior Rust Engineer position focused on building high-performance APIs. The task is to implement a rate-limited transaction queue API that can handle high concurrency while maintaining reliability and performance.
+This is a comprehensive take-home assignment for a Senior Rust Engineer position focused on building high-performance APIs. The task is to implement a rate-limited transaction queue API that can handle high concurrency while maintaining reliability and performance.
+
+**Note**: This is a substantial full-stack assignment involving multiple systems (HTTP API, PostgreSQL, Redis, rate limiting, queue management). Budget 8-10 hours and feel free to focus on areas that best showcase your expertise.
 
 ## User Story & Business Context
 
 **Scenario**: You're building the backend for a Solana program that handles account creation for various DeFi protocols and applications. While Solana itself handles transaction prioritization, your program has a critical constraint: it can only safely process **20 account creations per block** (400ms intervals) due to program-specific limitations.
 
-**The Problem**: 
+**The Problem**:
 - DeFi protocols, wallets, and dApps submit account creation requests via API
 - Demand often exceeds the 20 accounts/block capacity (3,000 accounts/minute theoretical max)
 - Different clients have different SLAs based on their service tier and business requirements
@@ -31,7 +33,7 @@ Account Creation Request → Rate Check → Queue Position → Solana Program Ca
 
 **Real-World Examples**:
 - **Enterprise DeFi Protocol**: "Create 50 user PDAs for new feature launch" (Enterprise Tier: 500/min, priority: high)
-- **Premium Wallet Provider**: "Create account for new user onboarding" (Premium Tier: 100/min, priority: medium)  
+- **Premium Wallet Provider**: "Create account for new user onboarding" (Premium Tier: 100/min, priority: medium)
 - **Basic Gaming dApp**: "Create player inventory accounts" (Basic Tier: 20/min, priority: low)
 - **Enterprise Exchange**: "Bulk create accounts for institutional users" (Enterprise Tier: 500/min, priority: critical)
 
@@ -70,7 +72,7 @@ Account Creation Request → Rate Check → Queue Position → Solana Program Ca
 
 **Key Components:**
 - **Axum API**: HTTP server handling concurrent requests
-- **Redis**: Fast rate limiting & queue position tracking  
+- **Redis**: Fast rate limiting & queue position tracking
 - **PostgreSQL**: Persistent transaction storage
 - **Rate Limiter**: Per-account sliding window limits
 - **Queue Manager**: FIFO with priority support
@@ -85,7 +87,7 @@ Implement the transaction submission endpoint (`POST /v1/transactions/submit`) w
 ```json
 POST /v1/transactions/submit
 {
-  "account_id": "defi_protocol_premium_001", 
+  "account_id": "defi_protocol_premium_001",
   "transaction_data": {
     "account_type": "user_pda",
     "owner_pubkey": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
@@ -109,7 +111,7 @@ POST /v1/transactions/submit
 ```
 
 1. **Rate Limiting** (per account tier)
-   - **Basic Tier**: 20 account creations per minute 
+   - **Basic Tier**: 20 account creations per minute
    - **Premium Tier**: 100 account creations per minute
    - **Enterprise Tier**: 500 account creations per minute
    - Configurable limits per account in the database
@@ -149,31 +151,30 @@ POST /v1/transactions/submit
 - Rust 1.83+
 - Docker & Docker Compose
 - PostgreSQL and Redis (provided via docker-compose)
-- PostgreSQL client (for manual DB inspection, optional)
-- Redis client (for manual Redis inspection, optional)
 
-### Setup
+### Quick Setup (3 steps)
 
-1. Clone the repository
-2. Copy `.env.example` to `.env`
-3. Run with Docker Compose:
+1. **Clone and prepare**:
    ```bash
-   docker-compose up
+   git clone <repository-url>
+   cd api-rate-limiting-assesment
+   cp .env.example .env  # Optional: modify if needed
    ```
 
-### Local Development
+2. **Start infrastructure**:
+   ```bash
+   just up       # Starts PostgreSQL + Redis
+   just migrate  # Run database migrations
+   ```
 
-Without Docker:
-```bash
-# Start PostgreSQL and Redis
-# Update .env with connection strings
+3. **Run tests** (most important):
+   ```bash
+   just test-quick     # All integration tests (recommended)
+   # or
+   just test-validate  # Step-by-step with progress output
+   ```
 
-# Run migrations
-diesel migration run
-
-# Run the server
-cargo run --bin api
-```
+**That's it!** The mock implementation should make all tests pass.
 
 ### Project Structure
 
@@ -202,7 +203,7 @@ The main task is to implement `services/api/src/v1/transactions/submit.rs`. The 
 
 ### Key Components Available
 
-1. **Database Connection** 
+1. **Database Connection**
    - Use `DatabaseConnection` extractor
    - Async queries with diesel-async
    - Models in `postgres_models`
@@ -219,17 +220,19 @@ The main task is to implement `services/api/src/v1/transactions/submit.rs`. The 
 
 ### Queue Position Calculation Logic
 
-The queue position algorithm should consider priority levels:
+The queue uses Redis for fast FIFO operations:
 
-1. **High Priority (priority > 5)**: Front third of queue
-2. **Medium Priority (priority 1-5)**: Middle section of queue  
-3. **Low/No Priority (priority ≤ 0)**: End of queue
+**Queue Implementation**:
+- Redis lists provide sequential position assignment
+- Each transaction gets a unique position from `RPUSH` operation
+- Queue positions are globally sequential (1, 2, 3, ...)
+- Priority affects processing order but positions remain unique
 
-**Redis Queue Operations**:
-- Use Redis lists for fast FIFO operations
-- Track queue length with `LLEN queue_name`
-- Enqueue with `LPUSH` for priority or `RPUSH` for regular
-- Calculate position based on priority and current queue state
+**Rate Limiting**:
+- Default: 100 requests per minute (Premium tier)
+- Per-account sliding window using Redis sorted sets
+- Custom rate limits stored in `account_rate_limits` table
+- Rate limit headers included in all responses
 
 ### Example Implementation Pattern
 
@@ -264,83 +267,73 @@ let queue_length = queue_manager.queue_length("transaction_queue").await?;
 
 let queue_position = match transaction.priority {
     p if p > 5 => (queue_length / 3).max(1),    // High priority
-    p if p > 0 => (queue_length / 2).max(1),    // Medium priority  
+    p if p > 0 => (queue_length / 2).max(1),    // Medium priority
     _ => queue_length,                           // Low/no priority
 };
 ```
 
 ## Testing
 
-**Important**: All tests require PostgreSQL and Redis to be running. Start them first:
+### Main Test Commands (Infrastructure auto-started)
+
 ```bash
-docker-compose up -d
+# Quick validation - all integration tests (most common)
+just test-quick
+
+# Step-by-step validation with progress output
+just test-validate
+
+# All tests including performance tests
+just test
+
+# Individual test suites
+just test-integration    # Core API functionality (12 tests)
+just test-rate-limiting  # Rate limiting enforcement (7 tests, 1 ignored)  
+just test-queue         # Queue management (10 tests)
+just test-edge          # Error handling (8 tests, 2 ignored)
 ```
 
-### Unit Tests
-```bash
-cargo test
-```
+### Performance Tests (Optional)
 
-### Integration Tests
-```bash
-cargo test --test integration
-```
+Performance tests require the API to be running:
 
-### Load Testing
-
-#### Option 1: Built-in Performance Tests (Recommended)
 ```bash
-# Start API server first (separate terminal)
+# Terminal 1: Start API server
 just run-dev
 
-# Then run performance tests
-just load-test        # 10k concurrent request test
-just rate-limit-test  # Rate limiting under load test
+# Terminal 2: Run performance tests
+just load-test        # 10k concurrent requests
+just rate-limit-test  # Rate limiting under load
 just perf-tests       # All performance tests
 ```
 
-#### Option 2: Simple Performance Validation (Alternative)
-If you're having issues with the full load tests, you can validate basic performance:
-```bash
-# Quick concurrent test (1000 requests)
-cargo test test_basic_concurrent_performance --test load_test --release -- --ignored
+### Expected Results
 
-# Manual validation with curl (check response times)
-time curl -X POST http://localhost:3000/v1/transactions/submit \
-  -H "Content-Type: application/json" \
-  -d '{
-    "account_id": "defi_protocol_test", 
-    "transaction_data": {
-      "account_type": "token_account",
-      "owner_pubkey": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
-      "seed": "test_vault_001",
-      "program_id": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-      "space_bytes": 165,
-      "lamports": 2039280
-    },
-    "priority": 3
-  }'
-```
+With the implementation, you should see:
+- ✅ Integration tests: 12/12 pass
+- ✅ Rate limiting tests: 7/7 pass (1 ignored: long-running recovery test)
+- ✅ Queue management tests: 10/10 pass
+- ✅ Edge case tests: 8/8 pass (2 ignored: stress tests)
+- ✅ Performance tests: Available but require API running separately
 
-#### Option 3: External Load Testing Tools
-```bash
-# Install hey (HTTP load testing tool)
-# brew install hey  # macOS
-# apt-get install hey  # Ubuntu
+**Total: 37 core tests pass, 3 optional tests ignored**
 
-# Run external load test
-just load-test-hey
-```
+### Troubleshooting Tests
+
+- **Database not running**: `just up` starts PostgreSQL + Redis automatically
+- **Need test output**: All commands include `--nocapture` by default
+- **Performance tests failing**: Make sure API is running with `just run-dev`
 
 ## Submission Guidelines
 
-1. **Time Limit**: Spend no more than 4-6 hours
-2. **Focus Areas**: 
+1. **Time Limit**: Spend no more than 8-10 hours (this is a substantial take-home assignment)
+2. **Focus Areas**:
    - Core functionality over polish
    - Performance over features
    - Tests for critical paths
+3. **Scope Note**: This assignment covers full-stack implementation with multiple systems. Feel free to focus on the areas that best demonstrate your skills.
 
-3. **What to Submit**:
+4. **What to Submit**:
    - Your implementation
    - Any additional tests
    - Brief notes on:
@@ -348,7 +341,7 @@ just load-test-hey
      - Trade-offs made
      - What you'd do with more time
 
-4. **Optional Enhancements**:
+5. **Optional Enhancements**:
    - Kafka integration rationale
    - Observability (metrics/tracing)
    - Advanced queue algorithms

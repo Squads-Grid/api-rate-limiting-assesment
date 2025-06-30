@@ -99,30 +99,21 @@ pub async fn handler(
         .get_result::<TransactionQueue>(&mut db_conn)
         .await?;
     
-    // Step 5: Add to Redis queue and calculate position based on Solana constraints
+    // Step 5: Add to Redis priority queue and calculate position based on priority
     let queue_manager = QueueManager::new(state.redis_pool.clone());
     let queue_name = "transaction_queue";
     
-    // Enqueue the transaction
-    let _ = queue_manager
-        .enqueue(queue_name, &transaction.id.to_string())
-        .await?;
-    
-    // Calculate queue position based on priority
-    // For simplicity, we'll use the transaction's database ID as a proxy for position
-    // In a real implementation, you'd want to calculate this based on priority and existing queue
-    let queue_length = queue_manager.queue_length(queue_name).await?;
-    
-    // Simple position calculation (in real implementation, consider priority ordering)
-    let queue_position = if transaction.priority > 5 {
-        // High priority goes to front third of queue
-        (queue_length / 3).max(1)
-    } else if transaction.priority > 0 {
-        // Medium priority goes to middle
-        (queue_length / 2).max(1)
+    // Enqueue the transaction with priority and get its position in the priority queue
+    let queue_position = if transaction.priority > 0 {
+        // Use priority queue for transactions with priority
+        queue_manager
+            .enqueue_with_priority(queue_name, &transaction.id.to_string(), transaction.priority)
+            .await?
     } else {
-        // Low/no priority goes to end
-        queue_length
+        // Use regular queue for transactions without priority (maintain backward compatibility)
+        queue_manager
+            .enqueue(queue_name, &transaction.id.to_string())
+            .await?
     };
     
     // Step 6: Calculate estimated processing time

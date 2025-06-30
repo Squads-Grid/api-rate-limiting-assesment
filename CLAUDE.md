@@ -86,7 +86,7 @@ just schema  # Updates libs/postgres_models/src/schema.rs
 - Implemented in `libs/redis_cache/src/rate_limiter.rs`
 - Uses Redis sliding window algorithm
 - Per-account configurable limits stored in `account_rate_limits` table
-- Default: 10 requests per minute
+- Default: 100 requests per minute (Premium tier)
 
 #### Queue Management
 - Queue positions tracked in Redis for fast lookups
@@ -144,7 +144,7 @@ The comprehensive test suite serves as the **primary metric for task completenes
 
 ### Critical Tests (Must Pass 100%)
 1. **Integration Tests**: All basic functionality tests pass
-2. **Rate Limiting Tests**: 10/minute per account enforcement
+2. **Rate Limiting Tests**: 100/minute per account enforcement (Premium tier)
 3. **Queue Management Tests**: FIFO with priority, unique positions
 4. **Performance Tests**: 10k concurrent, <100ms p99, 99% success rate
 

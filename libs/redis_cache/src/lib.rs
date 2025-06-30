@@ -44,38 +44,46 @@ impl RateLimiter {
         let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_secs();
+            .as_millis() as u64;
         
-        let window_start = current_time - window_seconds;
+        let window_start = current_time - (window_seconds * 1000);
+        let window_start_nanos = (window_start * 1_000_000) as f64;
+        let current_time_nanos = (current_time * 1_000_000) as f64;
         let rate_limit_key = format!("rate_limit:{}", key);
         
         // Remove old entries from sorted set
         let _: i32 = deadpool_redis::redis::cmd("ZREMRANGEBYSCORE")
             .arg(&rate_limit_key)
             .arg(0.0)
-            .arg(window_start as f64)
+            .arg(window_start_nanos)
             .query_async(&mut *conn)
             .await?;
         
-        // Count current requests in window
-        let count: i32 = conn.zcount(&rate_limit_key, window_start as f64, current_time as f64).await?;
+        // Add new request first with unique score to handle concurrent requests
+        // Use nanoseconds instead of milliseconds for better uniqueness
+        let current_nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as f64;
+        let _: i32 = conn.zadd(&rate_limit_key, current_nanos, current_nanos).await?;
         
-        if count >= max_requests as i32 {
+        // Count current requests in window (including the one we just added)
+        // Use the current nanos time that we just added to ensure consistency
+        let count: i32 = conn.zcount(&rate_limit_key, window_start_nanos, current_nanos).await?;
+        
+        if count > max_requests as i32 {
             return Ok(RateLimitResult {
                 allowed: false,
                 remaining: 0,
-                reset_at: current_time + window_seconds,
+                reset_at: (current_time + (window_seconds * 1000)) / 1000,
             });
         }
-        
-        // Add new request
-        let _: i32 = conn.zadd(&rate_limit_key, current_time as f64, current_time).await?;
         let _: bool = conn.expire(&rate_limit_key, window_seconds as i64).await?;
         
         Ok(RateLimitResult {
             allowed: true,
-            remaining: (max_requests as i32 - count - 1).max(0) as u32,
-            reset_at: current_time + window_seconds,
+            remaining: (max_requests as i32 - count).max(0) as u32,
+            reset_at: (current_time + (window_seconds * 1000)) / 1000,
         })
     }
 }
@@ -100,6 +108,74 @@ impl QueueManager {
         let mut conn = self.pool.get().await?;
         let position: i64 = conn.rpush(queue_name, data).await?;
         Ok(position)
+    }
+
+    /// Enqueue with priority - higher priority number = processed first
+    pub async fn enqueue_with_priority(&self, queue_name: &str, data: &str, priority: i32) -> Result<i64, RedisError> {
+        let mut conn = self.pool.get().await?;
+        let priority_queue_name = format!("{}_priority", queue_name);
+        
+        // Use timestamp in nanoseconds for tie-breaking (FIFO within same priority)
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos() as f64;
+        
+        // Score calculation: higher priority = lower score (processed first)
+        // Use timestamp for tie-breaking within same priority level
+        let score = (1000 - priority) as f64 + (timestamp / 1e15); // Timestamp scaled to avoid affecting priority
+        
+        // Add to priority queue (sorted set)
+        let _: i32 = conn.zadd(&priority_queue_name, score, data).await?;
+        
+        // Get current position in priority order
+        let position = self.get_priority_position(&priority_queue_name, data).await?;
+        Ok(position)
+    }
+
+    /// Get position in priority queue (1-indexed)
+    async fn get_priority_position(&self, priority_queue_name: &str, data: &str) -> Result<i64, RedisError> {
+        let mut conn = self.pool.get().await?;
+        
+        // Get rank (0-indexed) and convert to 1-indexed position
+        let rank: Option<i64> = conn.zrank(priority_queue_name, data).await?;
+        match rank {
+            Some(r) => Ok(r + 1),
+            None => Ok(1), // Fallback if not found
+        }
+    }
+
+    /// Get total count of items in priority queue
+    pub async fn priority_queue_length(&self, queue_name: &str) -> Result<i64, RedisError> {
+        let mut conn = self.pool.get().await?;
+        let priority_queue_name = format!("{}_priority", queue_name);
+        let length: i64 = conn.zcard(&priority_queue_name).await?;
+        Ok(length)
+    }
+
+    /// Dequeue next item by priority (highest priority first)
+    pub async fn dequeue_by_priority(&self, queue_name: &str) -> Result<Option<String>, RedisError> {
+        let mut conn = self.pool.get().await?;
+        let priority_queue_name = format!("{}_priority", queue_name);
+        
+        // Pop item with lowest score (highest priority)
+        let result: Vec<String> = conn.zpopmin(&priority_queue_name, 1).await?;
+        
+        if result.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(result[0].clone()))
+        }
+    }
+
+    /// Get queue contents in priority order for testing
+    pub async fn get_priority_queue_order(&self, queue_name: &str) -> Result<Vec<String>, RedisError> {
+        let mut conn = self.pool.get().await?;
+        let priority_queue_name = format!("{}_priority", queue_name);
+        
+        // Get all items in score order (ascending = highest priority first)
+        let items: Vec<String> = conn.zrange(&priority_queue_name, 0, -1).await?;
+        Ok(items)
     }
 
     pub async fn dequeue(&self, queue_name: &str) -> Result<Option<String>, RedisError> {

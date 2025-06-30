@@ -4,8 +4,6 @@ use common::*;
 use reqwest::StatusCode;
 use serde_json::{json, Value};
 use std::collections::HashSet;
-use std::time::Duration;
-use tokio::time::sleep;
 use uuid::Uuid;
 
 /// Test basic transaction submission functionality
@@ -163,7 +161,7 @@ async fn test_independent_account_queues() {
 async fn test_concurrent_submissions() {
     TestEnvironment::validate_test_environment().await;
     
-    let client = TestClient::new();
+    let _client = TestClient::new();
     let account_id = TestData::unique_account_id();
     let transaction_data = TestData::sample_transaction_data();
     

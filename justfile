@@ -21,12 +21,20 @@ run-dev:
     RUST_LOG=transaction_queue_api=debug,tower_http=debug \
     cargo run --bin api
 
-# Run tests
+# Run all tests (including ignored performance tests)
 test:
+    cargo test --workspace -- --include-ignored
+
+# Run all tests with output
+test-verbose:
+    cargo test --workspace -- --nocapture --include-ignored
+
+# Run only non-performance tests (default behavior)
+test-unit:
     cargo test --workspace
 
-# Run tests with output
-test-verbose:
+# Run only non-performance tests with output
+test-unit-verbose:
     cargo test --workspace -- --nocapture
 
 # Format code
@@ -37,8 +45,11 @@ fmt:
 clippy:
     cargo clippy --all-targets --all-features -- -D warnings
 
-# Run full CI checks
-ci: fmt clippy test
+# Run full CI checks (excluding performance tests for CI speed)
+ci: fmt clippy test-unit
+
+# Run full CI checks including performance tests (requires API running)
+ci-full: fmt clippy test
 
 # Start development environment with Docker
 up:
@@ -54,7 +65,7 @@ logs:
 
 # Run database migrations
 migrate:
-    diesel migration run
+    set -a && source .env && diesel migration run --migration-dir db/migrations
 
 # Reset database
 db-reset:
@@ -79,12 +90,12 @@ load-test-hey:
 # Run 10k concurrent request test (Rust-based)
 # Requires: docker-compose up -d && cargo run --bin api (in another terminal)
 load-test:
-    cargo test load_test --release -- --ignored --nocapture
+    cargo test --test load_test --release -- test_10k_concurrent_requests --ignored --nocapture
 
 # Run rate limiting test under load
 # Requires: docker-compose up -d && cargo run --bin api (in another terminal)
 rate-limit-test:
-    cargo test rate_limit_load_test --release -- --ignored --nocapture
+    cargo test --test load_test --release -- test_rate_limit_under_load --ignored --nocapture
 
 # Run all performance tests (requires DB + API running)
 perf-tests: load-test rate-limit-test
@@ -109,16 +120,16 @@ test-all-integration: test-integration test-rate-limiting test-queue test-edge
 test-validate:
     @echo "🧪 Validating implementation completeness..."
     @echo "Running integration tests..."
-    cargo test --test integration_test
+    cargo test --test integration_test -- --nocapture
     @echo "✅ Integration tests passed"
     @echo "Running rate limiting tests..."
-    cargo test --test rate_limiting_test  
+    cargo test --test rate_limiting_test -- --nocapture
     @echo "✅ Rate limiting tests passed"
     @echo "Running queue management tests..."
-    cargo test --test queue_management_test
+    cargo test --test queue_management_test -- --nocapture
     @echo "✅ Queue management tests passed"
     @echo "Running edge case tests..."
-    cargo test --test edge_cases_test
+    cargo test --test edge_cases_test -- --nocapture
     @echo "✅ Edge case tests passed"
     @echo ""
     @echo "🎉 All integration tests passed! Implementation is complete."
@@ -126,6 +137,19 @@ test-validate:
     @echo "   1. Start API: just run-dev"
     @echo "   2. Run performance tests: just perf-tests"
     @echo "   3. Verify 10k concurrent + <100ms p99 requirements"
+
+# Quick test - run all non-performance tests (most common use case)
+test-quick:
+    @echo "🚀 Running all non-performance tests..."
+    cargo test --workspace
+    @echo "✅ All non-performance tests passed!"
+
+# Minimal test - just basic functionality (good for initial development)
+test-minimal:
+    @echo "🔧 Running minimal test suite..."
+    cargo test --test integration_test test_submit_transaction_success
+    cargo test --test rate_limiting_test test_basic_rate_limiting
+    @echo "✅ Minimal tests passed!"
 
 # Complete testing workflow: start infrastructure, run tests
 test-full:
