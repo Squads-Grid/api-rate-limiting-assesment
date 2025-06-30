@@ -66,4 +66,10 @@ impl From<redis_cache::RedisError> for AppError {
     }
 }
 
+impl From<diesel::result::Error> for AppError {
+    fn from(err: diesel::result::Error) -> Self {
+        AppError::internal_server_error(format!("Database error: {}", err))
+    }
+}
+
 pub type AppResult<T> = Result<T, AppError>;

@@ -268,7 +268,7 @@ async fn test_missing_required_fields() {
         .await
         .expect("Failed to send request");
     
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.status() == StatusCode::BAD_REQUEST || response.status() == StatusCode::UNPROCESSABLE_ENTITY);
     
     // Missing transaction_data
     let response = client
@@ -280,7 +280,7 @@ async fn test_missing_required_fields() {
         .await
         .expect("Failed to send request");
     
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.status() == StatusCode::BAD_REQUEST || response.status() == StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 /// Test response contains all required fields

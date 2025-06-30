@@ -121,35 +121,66 @@ pub struct TestData;
 impl TestData {
     pub fn sample_transaction_data() -> Value {
         json!({
-            "type": "transfer",
-            "amount": 1000,
-            "currency": "USD",
-            "description": "Test transaction"
+            "account_type": "user_pda",
+            "owner_pubkey": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+            "seed": "user_vault_test",
+            "program_id": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            "space_bytes": 165,
+            "lamports": 2039280
+        })
+    }
+
+    pub fn premium_account_creation() -> Value {
+        json!({
+            "account_type": "token_account",
+            "owner_pubkey": "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
+            "mint_pubkey": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", // USDC mint
+            "seed": "token_vault_premium",
+            "program_id": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+            "space_bytes": 165,
+            "lamports": 2039280
         })
     }
 
     pub fn large_transaction_data() -> Value {
         json!({
-            "type": "batch_transfer",
-            "transactions": vec![
-                json!({"amount": 100, "currency": "USD"}),
-                json!({"amount": 200, "currency": "EUR"}),
-                json!({"amount": 300, "currency": "GBP"}),
+            "account_type": "multisig_pda",
+            "owners": [
+                "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+                "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM",
+                "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1"
             ],
+            "threshold": 2,
+            "seed": "enterprise_multisig_vault",
+            "program_id": "11111111111111111111111111111112",
+            "space_bytes": 355,
+            "lamports": 5000000,
             "metadata": {
-                "batch_id": "batch_12345",
-                "total_amount": 600,
+                "organization": "enterprise_client_001",
+                "vault_type": "treasury",
                 "created_by": "system"
             }
         })
     }
 
     pub fn account_id(suffix: &str) -> String {
-        format!("test_account_{}", suffix)
+        format!("defi_protocol_{}", suffix)
     }
 
     pub fn unique_account_id() -> String {
-        format!("test_account_{}", uuid::Uuid::new_v4())
+        format!("client_{}", uuid::Uuid::new_v4().to_string().replace("-", "")[..12].to_string())
+    }
+
+    pub fn enterprise_account_id() -> String {
+        format!("enterprise_{}", uuid::Uuid::new_v4().to_string().replace("-", "")[..8].to_string())
+    }
+
+    pub fn basic_tier_account_id() -> String {
+        format!("basic_{}", uuid::Uuid::new_v4().to_string().replace("-", "")[..8].to_string())
+    }
+
+    pub fn premium_tier_account_id() -> String {
+        format!("premium_{}", uuid::Uuid::new_v4().to_string().replace("-", "")[..8].to_string())
     }
 }
 

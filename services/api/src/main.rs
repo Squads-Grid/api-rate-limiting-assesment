@@ -1,6 +1,7 @@
 use anyhow::Result;
-use axum::Router;
+use axum::{Router, Json};
 use dotenvy::dotenv;
+use serde_json::json;
 use std::net::SocketAddr;
 use tower::ServiceBuilder;
 use tower_http::cors::CorsLayer;
@@ -36,8 +37,17 @@ async fn main() -> Result<()> {
     // Create application state
     let state = AppState::new(&config.database_url, &config.redis_url).await?;
 
+    // Health check endpoint
+    async fn health() -> Json<serde_json::Value> {
+        Json(json!({
+            "status": "ok",
+            "service": "transaction-queue-api"
+        }))
+    }
+
     // Build the application
     let app = Router::new()
+        .route("/health", axum::routing::get(health))
         .nest("/v1", v1::router())
         .layer(
             ServiceBuilder::new()

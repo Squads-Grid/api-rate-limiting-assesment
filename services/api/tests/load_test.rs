@@ -7,6 +7,106 @@ use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
 #[tokio::test]
+#[ignore] // Run with: cargo test test_basic_concurrent_performance --test load_test --release -- --ignored
+async fn test_basic_concurrent_performance() {
+    // Simpler performance test for basic validation (1000 requests instead of 10k)
+    // This is a fallback option if the full load test has issues
+    
+    let client = Client::new();
+    let base_url = "http://localhost:3000/v1/transactions/submit";
+    
+    println!("Starting basic concurrent performance test (1000 requests)...");
+    let start = Instant::now();
+    
+    // Create 1000 concurrent requests
+    let mut handles = Vec::new();
+    
+    for i in 0..1_000 {
+        let client = client.clone();
+        let url = base_url.to_string();
+        
+        let handle = tokio::spawn(async move {
+            let account_id = format!("perf_test_account_{}", i % 20); // Spread across 20 accounts
+            let request_data = json!({
+                "account_id": account_id,
+                "transaction_data": {
+                    "type": "performance_test",
+                    "request_id": i,
+                    "timestamp": chrono::Utc::now().to_rfc3339()
+                },
+                "priority": i % 3 // Mix of priorities 0-2
+            });
+            
+            let request_start = Instant::now();
+            
+            let result = timeout(Duration::from_secs(10), 
+                client.post(&url)
+                    .json(&request_data)
+                    .send()
+            ).await;
+            
+            let request_duration = request_start.elapsed();
+            
+            match result {
+                Ok(Ok(response)) => {
+                    if response.status().is_success() {
+                        (true, request_duration, response.status().as_u16())
+                    } else {
+                        (false, request_duration, response.status().as_u16())
+                    }
+                },
+                Ok(Err(_)) | Err(_) => (false, request_duration, 0),
+            }
+        });
+        
+        handles.push(handle);
+    }
+    
+    // Collect results
+    let mut successes = 0;
+    let mut failures = 0;
+    let mut response_times = Vec::new();
+    let mut status_codes = std::collections::HashMap::new();
+    
+    for handle in handles {
+        if let Ok((success, duration, status)) = handle.await {
+            if success {
+                successes += 1;
+            } else {
+                failures += 1;
+            }
+            response_times.push(duration.as_millis() as f64);
+            *status_codes.entry(status).or_insert(0) += 1;
+        }
+    }
+    
+    let total_duration = start.elapsed();
+    response_times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    
+    // Calculate statistics
+    let success_rate = (successes as f64 / (successes + failures) as f64) * 100.0;
+    let throughput = successes as f64 / total_duration.as_secs_f64();
+    let p99_index = ((response_times.len() as f64) * 0.99) as usize;
+    let p99_latency = response_times.get(p99_index.min(response_times.len() - 1)).unwrap_or(&0.0);
+    let median_latency = response_times.get(response_times.len() / 2).unwrap_or(&0.0);
+    
+    println!("=== Basic Performance Test Results ===");
+    println!("Total time: {:?}", total_duration);
+    println!("Successes: {}", successes);
+    println!("Failures: {}", failures);
+    println!("Success rate: {:.2}%", success_rate);
+    println!("Throughput: {:.2} RPS", throughput);
+    println!("Median latency: {:.2}ms", median_latency);
+    println!("P99 latency: {:.2}ms", p99_latency);
+    println!("Status codes: {:?}", status_codes);
+    
+    // Basic assertions (more lenient than the full load test)
+    assert!(success_rate > 95.0, "Success rate should be > 95%, got {:.2}%", success_rate);
+    assert!(throughput > 50.0, "Throughput should be > 50 RPS, got {:.2}", throughput);
+    assert!(*p99_latency < 200.0, "P99 latency should be < 200ms, got {:.2}ms", p99_latency);
+}
+
+#[tokio::test]
 #[ignore] // Run with: cargo test load_test -- --ignored
 async fn test_10k_concurrent_requests() {
     // This test requires PostgreSQL, Redis, and the API to be running
@@ -26,11 +126,24 @@ async fn test_10k_concurrent_requests() {
         let url = base_url.to_string();
         
         let handle = tokio::spawn(async move {
-            let account_id = format!("load_test_account_{}", i % 100); // Spread across 100 accounts
+            let account_id = format!("defi_protocol_load_{}", i % 100); // Spread across 100 accounts
+            let account_types = ["user_pda", "token_account", "multisig_pda", "vault_account"];
+            let programs = [
+                "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", // Token program
+                "11111111111111111111111111111112",            // System program
+                "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", // Associated token program
+                "So11111111111111111111111111111111111111112"  // Wrapped SOL
+            ];
             let request_data = json!({
                 "account_id": account_id,
                 "transaction_data": {
-                    "type": "load_test",
+                    "account_type": account_types[i % account_types.len()],
+                    "owner_pubkey": format!("{}KXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJos{:04}", 
+                                          if i % 2 == 0 { "7x" } else { "9W" }, i % 10000),
+                    "seed": format!("load_test_vault_{}", i),
+                    "program_id": programs[i % programs.len()],
+                    "space_bytes": 165 + (i % 200), // Vary account sizes
+                    "lamports": 2039280 + (i * 1000),
                     "request_id": i,
                     "timestamp": chrono::Utc::now().to_rfc3339()
                 },
