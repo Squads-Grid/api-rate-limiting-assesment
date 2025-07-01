@@ -39,42 +39,6 @@ Account Creation Request → Rate Check → Queue Position → Solana Program Ca
 
 **Technical Context**: "Transactions" in this exercise refers to Solana account creation requests - each containing account metadata, program parameters, and SLA requirements. This is a systems design exercise focusing on resource allocation, rate limiting, and SLA management rather than the actual Solana program logic.
 
-## System Architecture
-
-```
-┌─────────────────┐    HTTP    ┌─────────────────┐
-│    Client       │ ────────→  │   Axum API      │
-│  (10k+ conc)    │  POST      │   (Rust)        │
-└─────────────────┘  /submit   └─────────────────┘
-                                        │
-                                        ▼
-                               ┌─────────────────┐
-                               │  Rate Limiter   │
-                               │    (Redis)      │
-                               │  10 req/min     │
-                               └─────────────────┘
-                                        │
-                                        ▼
-                     ┌─────────────────┐│┌─────────────────┐
-                     │  Queue Manager  │││   PostgreSQL    │
-                     │    (Redis)      │││   (Persist)     │
-                     │  FIFO+Priority  │││  Transactions   │
-                     └─────────────────┘│└─────────────────┘
-                                        ▼
-                               ┌─────────────────┐
-                               │    Response     │
-                               │ Queue Position  │
-                               │ + Rate Headers  │
-                               └─────────────────┘
-```
-
-**Key Components:**
-- **Axum API**: HTTP server handling concurrent requests
-- **Redis**: Fast rate limiting & queue position tracking
-- **PostgreSQL**: Persistent transaction storage
-- **Rate Limiter**: Per-account sliding window limits
-- **Queue Manager**: FIFO with priority support
-
 ## Task Requirements
 
 ### Core Functionality
@@ -119,7 +83,7 @@ POST /v1/transactions/submit
 2. **Queue Management**
    - FIFO queue with priority support
    - Persist transactions to PostgreSQL
-   - Use Redis for queue position tracking
+   - Use Redis for efficient operations
    - Return queue position and estimated time
 
 3. **Performance Requirements**
@@ -149,6 +113,7 @@ POST /v1/transactions/submit
 - Rust 1.83+
 - Docker & Docker Compose
 - PostgreSQL and Redis (provided via docker-compose)
+- [just](https://github.com/casey/just)
 
 ### Quick Setup (3 steps)
 
@@ -165,28 +130,26 @@ POST /v1/transactions/submit
    just migrate  # Run database migrations
    ```
 
-3. **Run tests** (most important):
+3. **Run tests**:
    ```bash
    just test-quick     # All integration tests (recommended)
    # or
    just test-validate  # Step-by-step with progress output
    ```
 
-**That's it!** The mock implementation should make all tests pass.
-
 ### Project Structure
 
 ```
 ├── libs/
 │   ├── postgres_models/    # Database models and schema
-│   └── redis_cache/        # Redis utilities and rate limiter
+│   └── redis_cache/        # Redis utilities
 ├── services/
 │   └── api/               # API service
 │       └── src/
 │           ├── v1/        # API v1 endpoints
 │           │   └── transactions/
 │           │       └── submit.rs  # YOUR IMPLEMENTATION HERE
-│           ├── extractors/  # Axum extractors
+│           ├── extractors/  # Request validation
 │           └── errors.rs    # Error handling
 └── db/
     └── migrations/        # Database migrations
@@ -194,135 +157,172 @@ POST /v1/transactions/submit
 
 ## Implementation Guide
 
-The main task is to implement `services/api/src/v1/transactions/submit.rs`. The file contains:
-- Request/Response types
-- Handler signature
-- TODO comments for each requirement
+### Test-Driven Implementation Approach
 
-### Key Components Available
+Your implementation should be **guided by the test suite** - implement features incrementally to make tests pass:
 
-1. **Database Connection**
-   - Use `DatabaseConnection` extractor
-   - Async queries with diesel-async
-   - Models in `postgres_models`
-
-2. **Redis Utilities**
-   - `RateLimiter` for rate limiting
-   - `QueueManager` for queue operations
-   - Connection via `AppState`
-
-3. **Error Handling**
-   - `AppError` type with HTTP status
-   - Automatic error conversion
-   - JSON error responses
-
-### Queue Position Calculation Logic
-
-The queue uses Redis for fast FIFO operations:
-
-**Queue Implementation**:
-- Redis lists provide sequential position assignment
-- Each transaction gets a unique position from `RPUSH` operation
-- Queue positions are globally sequential (1, 2, 3, ...)
-- Priority affects processing order but positions remain unique
-
-**Rate Limiting**:
-- Default: 100 requests per minute (Premium tier)
-- Per-account sliding window using Redis sorted sets
-- Custom rate limits stored in `account_rate_limits` table
-- Rate limit headers included in all responses
-
-### Example Implementation Pattern
-
-```rust
-// Check rate limit
-let rate_limiter = RateLimiter::new(state.redis_pool.clone());
-let rate_result = rate_limiter
-    .check_rate_limit(&request.account_id, 10, 60)
-    .await?;
-
-if !rate_result.allowed {
-    return Err(AppError::too_many_requests("Rate limit exceeded"));
-}
-
-// Database operation
-use diesel::prelude::*;
-use diesel_async::RunQueryDsl;
-
-let transaction = NewTransactionQueue::new(
-    request.account_id,
-    request.transaction_data, // e.g. {"job_type": "pdf_conversion", "file_size": 50000000, "pages": 100}
-);
-
-let inserted = diesel::insert_into(transaction_queue::table)
-    .values(&transaction)
-    .get_result::<TransactionQueue>(&mut db_conn)
-    .await?;
-
-// Queue position calculation
-let queue_manager = QueueManager::new(state.redis_pool.clone());
-let queue_length = queue_manager.queue_length("transaction_queue").await?;
-
-let queue_position = match transaction.priority {
-    p if p > 5 => (queue_length / 3).max(1),    // High priority
-    p if p > 0 => (queue_length / 2).max(1),    // Medium priority
-    _ => queue_length,                           // Low/no priority
-};
+#### Phase 1: Core Functionality (Start Here)
+**Goal**: Get basic transaction submission working
+```bash
+# Test to make pass first:
+cargo test test_submit_transaction_success --exact
 ```
+**Focus**: 
+- Basic POST `/v1/transactions/submit` endpoint
+- Request/response JSON handling  
+- Database transaction creation
+- UUID generation for transaction_id
+
+#### Phase 2: Rate Limiting (Required)
+**Goal**: Implement per-account rate limiting
+```bash
+# Tests to make pass:
+cargo test test_basic_rate_limiting --exact
+cargo test test_per_account_rate_limiting --exact
+```
+**Focus**:
+- Redis-based sliding window rate limiting
+- Account-specific rate limit tracking
+- HTTP 429 responses with headers
+- X-RateLimit-* headers in all responses
+
+#### Phase 3: Queue Management (Required)
+**Goal**: FIFO queue with priority support
+```bash
+# Tests to make pass:
+cargo test test_sequential_queue_positions --exact
+cargo test test_priority_queue_ordering --exact
+```
+**Focus**:
+- Queue position calculation
+- Priority handling (higher priority = better position)
+- Estimated processing time calculation
+- Redis queue operations
+
+#### Phase 4: Performance (Critical)
+**Goal**: Handle high concurrency
+```bash
+# Critical test to pass:
+cargo test test_10k_concurrent_requests --release -- --ignored --nocapture
+```
+**Focus**:
+- Thread safety and race condition prevention
+- Database connection pooling optimization
+- Redis connection pooling
+- Sub-100ms p99 performance
+
+### Main Implementation File
+
+**`services/api/src/v1/transactions/submit.rs`** contains:
+- Request/Response types
+- Handler signature  
+- **Detailed 6-step implementation guide with code examples**
+
+### Available Resources
+
+The codebase provides:
+- Database models and connection handling (`libs/postgres_models/`)
+- Redis connection pool and utilities (`libs/redis_cache/`)
+- Error types and response handling (`services/api/src/errors.rs`)
+- Comprehensive test infrastructure (49 tests total)
+
+### Implementation Success Checklist
+
+- [ ] **Phase 1**: Basic submission endpoint working
+- [ ] **Phase 2**: Rate limiting (100 requests/minute per account)  
+- [ ] **Phase 3**: Queue management with priority support
+- [ ] **Phase 4**: Performance (10k concurrent, <100ms p99)
+- [ ] **All integration tests pass** (`just test-validate`)
+- [ ] **Load test passes** (`just load-test`)
 
 ## Testing
 
-### Main Test Commands (Infrastructure auto-started)
+### Quick Start Testing
 
 ```bash
-# Quick validation - all integration tests (most common)
-just test-quick
+# 1. Setup environment (one time)
+just test-setup   # Starts PostgreSQL + Redis, runs migrations
 
-# Step-by-step validation with progress output
-just test-validate
+# 2. Start API (separate terminal)  
+just run-dev      # Keep this running
 
-# All tests including performance tests
-just test
-
-# Individual test suites
-just test-integration    # Core API functionality (12 tests)
-just test-rate-limiting  # Rate limiting enforcement (7 tests, 1 ignored)
-just test-queue         # Queue management (10 tests)
-just test-edge          # Error handling (8 tests, 2 ignored)
+# 3. Run tests
+just test-validate    # All integration tests
+just load-test        # Critical 10k performance test
+just test-complete    # Everything
 ```
 
-### Performance Tests (Optional)
+### Test Categories & Success Criteria
 
-Performance tests require the API to be running:
+#### 1. Integration Tests (17 tests) - Must Pass 100%
+```bash
+just test-integration
+```
+**Validates**: Core API functionality, request/response handling, basic queue operations
+
+#### 2. Rate Limiting Tests (8 tests) - Must Pass 100%  
+```bash
+just test-rate-limiting
+```
+**Validates**: 100/minute per account enforcement, HTTP headers, concurrent rate limiting
+
+#### 3. Queue Management Tests (10 tests) - Must Pass 100%
+```bash
+just test-queue
+```
+**Validates**: FIFO with priority, position calculation, thread safety
+
+#### 4. Performance Tests (6 tests) - Must Pass Critical Tests
+```bash
+just load-test        # CRITICAL: 10k concurrent, <100ms p99
+just rate-limit-test  # CRITICAL: Rate limiting under load
+```
+**Success Criteria**:
+- ✅ Handle 10,000 concurrent requests
+- ✅ p99 latency <100ms  
+- ✅ Success rate >99%
+- ✅ Rate limiting works under load
+
+#### 5. Edge Case Tests (8 tests) - Should Pass 80%+
+```bash
+just test-edge
+```
+**Validates**: Error handling, input validation, system robustness
+
+### Test Development Workflow
 
 ```bash
-# Terminal 1: Start API server
-just run-dev
-
-# Terminal 2: Run performance tests
-just load-test        # 10k concurrent requests
-just rate-limit-test  # Rate limiting under load
-just perf-tests       # All performance tests
+# Development loop:
+cargo test test_submit_transaction_success --exact  # Test specific feature
+just test-validate                                  # Validate phase completion  
+just load-test                                      # Validate performance
 ```
 
-### Expected Results
+### Troubleshooting
 
-With the implementation, you should see:
-- ✅ Integration tests: 12/12 pass
-- ✅ Rate limiting tests: 7/7 pass (1 ignored: long-running recovery test)
-- ✅ Queue management tests: 10/10 pass
-- ✅ Edge case tests: 8/8 pass (2 ignored: stress tests)
-- ✅ Performance tests: Available but require API running separately
+**Environment Issues**:
+- `just up` - Start infrastructure
+- `just migrate` - Update database schema  
+- `curl http://localhost:3000/health` - Check API
 
-**Total: 37 core tests pass, 3 optional tests ignored**
-
-### Troubleshooting Tests
-
-- **Database not running**: `just up` starts PostgreSQL + Redis automatically
-- **Need test output**: All commands include `--nocapture` by default
-- **Performance tests failing**: Make sure API is running with `just run-dev`
+**Test Failures**:
+- Database errors → Check PostgreSQL is running
+- Rate limiting failures → Check Redis is running
+- Performance failures → Run with `--release`, check system resources
 
 ## Submission Guidelines
+
+### How to Submit
+
+1. **Fork this repository** to your GitHub account
+2. **Create a new branch** for your implementation (e.g., `solution-yourname`)
+3. **Implement the solution** focusing on `services/api/src/v1/transactions/submit.rs`
+4. **Push your branch** to your forked repository
+5. **Share your work**:
+   - **Option A**: Send us the link to your branch (if public)
+   - **Option B**: If you prefer to keep your repository private, add `carlos@sqds.io` and `orion@sqds.io` as collaborators
+
+### Time and Focus
 
 1. **Time Limit**: Spend no more than 4-6 hours
 2. **Focus Areas**:
@@ -330,15 +330,15 @@ With the implementation, you should see:
    - Performance over features
    - Tests for critical paths
 
-3. **What to Submit**:
-   - Your implementation
-   - Any additional tests
-   - Brief notes on:
-     - Design decisions
+3. **Include in Your Submission**:
+   - Your implementation (primarily `submit.rs`)
+   - Any additional tests you wrote
+   - A brief `NOTES.md` file (2-3 paragraphs) covering:
+     - Key design decisions
      - Trade-offs made
-     - What you'd do with more time
+     - What you'd improve with more time
 
-4. **Optional Enhancements**:
+4. **Optional Enhancements** (if time permits):
    - Kafka integration rationale
    - Observability (metrics/tracing)
    - Advanced queue algorithms

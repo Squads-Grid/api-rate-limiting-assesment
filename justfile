@@ -31,6 +31,25 @@ run-dev:
 
 # === Testing ===
 
+# Complete test environment setup (recommended for candidates)
+test-setup:
+    @echo "🔧 Setting up complete test environment..."
+    @echo "Starting infrastructure (PostgreSQL + Redis)..."
+    docker-compose up -d postgres redis
+    @echo "Waiting for services to be ready..."
+    @sleep 5
+    @echo "Running database migrations..."
+    diesel migration run --migration-dir db/migrations
+    @echo "Starting API server in background..."
+    @echo "Run this command in a separate terminal: just run-dev"
+    @echo ""
+    @echo "🎯 Test environment ready! You can now run:"
+    @echo "   just test-validate    # Run all integration tests"
+    @echo "   just load-test        # Run performance tests"
+    @echo "   just test-complete    # Run everything"
+    @echo ""
+    @echo "💡 Tip: Keep the API server running with 'just run-dev'"
+
 # Quick test - run all non-performance tests (most common)
 test-quick:
     @echo "🚀 Running all non-performance tests..."
@@ -84,6 +103,18 @@ rate-limit-test:
 
 # All performance tests
 perf-tests: load-test rate-limit-test
+
+# Complete test suite (integration + performance)
+test-complete:
+    @echo "🧪 Running COMPLETE test suite..."
+    @echo "⚠️  Make sure API is running: just run-dev"
+    @echo ""
+    just test-validate
+    @echo ""
+    @echo "🚀 Running performance tests..."
+    just perf-tests
+    @echo ""
+    @echo "🎉 ALL TESTS PASSED! Implementation is complete and performant."
 
 # === Code Quality ===
 

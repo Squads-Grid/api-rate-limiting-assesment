@@ -6,8 +6,21 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 use tokio::time::timeout;
 
+/// Basic concurrent performance test - 1000 requests
+/// 
+/// Run with: cargo test test_basic_concurrent_performance --test load_test --release -- --ignored --nocapture
+/// 
+/// Prerequisites:
+/// 1. Start infrastructure: just up
+/// 2. Run migrations: just migrate  
+/// 3. Start API server: just run-dev (in separate terminal)
+/// 
+/// Success Criteria:
+/// - >95% success rate (950+ successful requests)
+/// - p99 latency < 200ms (relaxed for basic test)
+/// - Total test time < 30 seconds
 #[tokio::test]
-#[ignore] // Run with: cargo test test_basic_concurrent_performance --test load_test --release -- --ignored
+#[ignore = "Performance test - requires API server running on localhost:3000"]
 async fn test_basic_concurrent_performance() {
     // Simpler performance test for basic validation (1000 requests instead of 10k)
     // This is a fallback option if the full load test has issues
@@ -106,11 +119,43 @@ async fn test_basic_concurrent_performance() {
     assert!(*p99_latency < 200.0, "P99 latency should be < 200ms, got {:.2}ms", p99_latency);
 }
 
+/// CRITICAL PERFORMANCE TEST - 10,000 concurrent requests
+/// 
+/// This is the main performance test that validates the core requirement:
+/// "Handle 10,000+ concurrent requests with sub-100ms p99 response times"
+/// 
+/// Run with: cargo test test_10k_concurrent_requests --test load_test --release -- --ignored --nocapture
+/// 
+/// Prerequisites (MUST be running before test):
+/// 1. Start infrastructure: just up
+/// 2. Run migrations: just migrate
+/// 3. Start API server: just run-dev (in separate terminal)
+/// 4. Verify API is responding: curl http://localhost:3000/health
+/// 
+/// SUCCESS CRITERIA (All must pass):
+/// - Success rate: >99% (9,900+ successful requests out of 10,000)
+/// - p99 latency: <100ms (99th percentile response time under 100ms)
+/// - p95 latency: <50ms (95th percentile response time under 50ms)
+/// - Total test time: <120 seconds (entire test completes within 2 minutes)
+/// - No database connection errors
+/// - No Redis connection errors
+/// - Rate limiting works correctly (some accounts should hit limits)
+/// 
+/// FAILURE ANALYSIS:
+/// - If success rate <99%: Check database/Redis connection pools, error handling
+/// - If p99 >100ms: Optimize database queries, Redis operations, or connection pooling
+/// - If test times out: Check for deadlocks, inefficient queries, or blocking operations
+/// 
+/// This test simulates real-world DeFi protocol load with:
+/// - 100 different account IDs (simulating different users/protocols)
+/// - Realistic Solana transaction data with program IDs and accounts
+/// - Mixed priority levels (0-2) to test queue ordering
+/// - Concurrent requests that stress all system components
 #[tokio::test]
-#[ignore] // Run with: cargo test load_test -- --ignored
+#[ignore = "CRITICAL PERFORMANCE TEST - requires API server running, passes = implementation complete"]
 async fn test_10k_concurrent_requests() {
-    // This test requires PostgreSQL, Redis, and the API to be running
-    // Start with: docker-compose up -d && cargo run --bin api
+    // This test validates the core performance requirement
+    // Success = candidate has implemented a production-ready solution
 
     let client = Client::new();
     let base_url = "http://localhost:3000/v1/transactions/submit";

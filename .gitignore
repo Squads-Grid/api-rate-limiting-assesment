@@ -16,6 +16,9 @@ target/
 # Logs
 *.log
 
+# AI Assistant Files (should not be committed to prevent contaminating take-home assignments)
+CLAUDE.md
+
 # Test artifacts
 tarpaulin-report.html
 cobertura.xml
